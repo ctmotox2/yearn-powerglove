@@ -75,7 +75,7 @@ const graph: OriginGraph = {
 }
 
 describe('effective fee capital attribution', () => {
-  it('excludes treasury capital only from this table and scales included allocations', () => {
+  it('excludes treasury from adjusted TVL and retains full strategy allocations', () => {
     const original = JSON.stringify({ row, audit, graph })
     const capital = effectiveFeeCapital(
       row,
@@ -86,7 +86,7 @@ describe('effective fee capital attribution', () => {
       new Map([['1:0xroot', 30]])
     )
     expect(capital).toMatchObject({ reported: 200, adjusted: 90, direct: 90, upstream: 80, treasuryExcluded: 30 })
-    expect(capital.downstreamRoots?.[0].children.map((child) => child.capitalUsd)).toEqual([54, 27, 9])
+    expect(capital.downstreamRoots?.[0].children.map((child) => child.capitalUsd)).toEqual([120, 60, 20])
     expect(JSON.stringify({ row, audit, graph })).toBe(original)
     expect(row.performanceFee).toBe(2800)
   })
@@ -103,7 +103,7 @@ describe('effective fee capital attribution', () => {
       )
       expect(capital.adjusted).toBeNull()
       expect(capital.direct).toBeNull()
-      expect(capital.downstreamRoots).toBeNull()
+      expect(capital.downstreamRoots?.[0].capitalUsd).toBe(200)
       expect(capital.upstream).toBe(80)
     }
   })
@@ -171,12 +171,12 @@ describe('effective fee capital attribution', () => {
       direct: 170,
       positions: []
     })
-    expect(capital.downstreamRoots?.[0].capitalUsd).toBe(170)
-    expect(capital.downstreamRoots?.[0].children.map((child) => child.capitalUsd)).toEqual([102, 51, 17])
+    expect(capital.downstreamRoots?.[0].capitalUsd).toBe(200)
+    expect(capital.downstreamRoots?.[0].children.map((child) => child.capitalUsd)).toEqual([120, 60, 20])
     expect(combined.adjustedTvlUsd).toBe(200)
   })
 
-  it('reconciles reported assets, excluded upstream ownership, and adjusted downstream capital without changing rates', () => {
+  it('reconciles reported assets, excluded upstream ownership, and gross downstream capital without changing rates', () => {
     const capital = effectiveFeeCapital(row, feeCapitalVaults(audit, 'selected'), graph, 'selected')
     expect(capital).toMatchObject({
       reported: 200,
@@ -186,14 +186,14 @@ describe('effective fee capital attribution', () => {
       excludedBridges: 0,
       unattributedUpstream: 80
     })
-    expect(capital.downstreamRoots?.[0].capitalUsd).toBe(120)
-    expect(capital.downstreamRoots?.[0].children[0].capitalUsd).toBe(72)
+    expect(capital.downstreamRoots?.[0].capitalUsd).toBe(200)
+    expect(capital.downstreamRoots?.[0].children[0].capitalUsd).toBe(120)
     expect(capital.downstreamRoots?.[0].perfFee).toBe(1000)
     expect(capital.downstreamRoots?.[0].children[0].perfFee).toBe(2000)
     expect(capital.downstreamRoots?.[0].children.map((child) => [child.kind, child.capitalUsd])).toEqual([
-      ['vault', 72],
-      ['strategy', 36],
-      ['idle', 12]
+      ['vault', 120],
+      ['strategy', 60],
+      ['idle', 20]
     ])
     expect(root.children[0].capitalUsd).toBe(120)
     expect(row.performanceFee).toBe(2800)
@@ -353,7 +353,7 @@ describe('effective fee capital attribution', () => {
     expect(
       effectiveFeeCapital({ ...row, adjustedTvlUsd: 0 }, feeCapitalVaults(data, 'selected'), graph, 'selected')
         .downstreamRoots?.[0].capitalUsd
-    ).toBe(0)
+    ).toBe(200)
     const missing = effectiveFeeCapital(
       { ...row, adjustedTvlUsd: null },
       feeCapitalVaults(audit, 'selected'),
@@ -362,11 +362,11 @@ describe('effective fee capital attribution', () => {
     )
     expect(missing.adjusted).toBeNull()
     expect(missing.upstream).toBeNull()
-    expect(missing.downstreamRoots).toBeNull()
+    expect(missing.downstreamRoots?.[0].capitalUsd).toBe(200)
     expect(
       effectiveFeeCapital({ ...row, adjustedTvlUsd: 150 }, feeCapitalVaults(audit, 'selected'), graph, 'selected')
-        .downstreamRoots
-    ).toBeNull()
+        .downstreamRoots?.[0].capitalUsd
+    ).toBe(200)
     expect(reportedDepositTvl(row, new Map())).toBeNull()
   })
   it('rejects TVL from another publication and cannot show its upstream provenance', () => {

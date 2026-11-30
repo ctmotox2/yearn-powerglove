@@ -134,7 +134,7 @@ export function downstreamCapital(
           idle ? 'Idle funds' : 'Other / unresolved assets',
           remainder,
           idle
-            ? 'Derived from reported total assets less published strategy debt, apportioned to adjusted TVL.'
+            ? 'Derived from reported total assets less published strategy debt.'
             : 'Remaining capital without a reconciled strategy allocation. Not assumed to be idle.'
         )
       )

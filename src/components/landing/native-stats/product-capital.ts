@@ -46,7 +46,7 @@ function mergeAllocations(nodes: DownstreamCapitalNode[]): DownstreamCapitalNode
 export function combineProductAllocations(
   row: DirectDepositFeeRow,
   roots: DownstreamCapitalNode[],
-  adjusted: number
+  reported: number
 ): DownstreamCapitalNode[] {
   const members = new Set(row.roots.map((root) => vaultId(root.vault)))
   const outsideMembers = (node: DownstreamCapitalNode): DownstreamCapitalNode[] => {
@@ -68,5 +68,5 @@ export function combineProductAllocations(
   }
   const primary = roots.find((root) => vaultId(root.vault) === vaultId(row.vault))
   if (!primary) return roots
-  return [{ ...primary, capitalUsd: adjusted, children: mergeAllocations(roots.flatMap(outsideMembers)) }]
+  return [{ ...primary, capitalUsd: reported, children: mergeAllocations(roots.flatMap(outsideMembers)) }]
 }

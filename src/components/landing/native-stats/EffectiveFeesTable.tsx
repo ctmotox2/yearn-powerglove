@@ -19,6 +19,7 @@ import { bpsPct, CHAIN_NAMES, shortAddr, useFetch, usePagination, useSort } from
 import { monthlyUsd, monthlyVaultType } from './monthly-vault-data'
 import { StatsTableColumnSelector } from './StatsChartOptions'
 import { StatsContext } from './StatsContext'
+import { StatsTableSkeleton } from './StatsLoadingSkeletons'
 import { StatsTableModal } from './StatsTableModal'
 import { StatsTableSearch } from './StatsTableSearch'
 import type { FeeStackSummary } from './types'
@@ -38,6 +39,7 @@ export function EffectiveFeesTable({
   const tvlDatasetId = feeStack?.meta?.tvlDatasetId
   const {
     data: feeGraph,
+    loading: graphLoading,
     error: feeGraphError,
     retry: retryFeeGraph
   } = useFetch<OriginGraph>(`/api/tvl/graph?includeRetired=true&datasetId=${encodeURIComponent(tvlDatasetId ?? '')}`, {
@@ -178,6 +180,8 @@ export function EffectiveFeesTable({
     ]
   )
 
+  if (graphLoading || audit.loading || deposits.loading) return <StatsTableSkeleton />
+
   const tableHeader = (compact: boolean, key: string, label: string, className = '') =>
     compact ? { children: label, className } : stackSort.th(key, label, className)
   const renderTable = (compact: boolean) => (
@@ -239,7 +243,6 @@ export function EffectiveFeesTable({
           { value: 'management', label: 'Effective mgmt fee' }
         ]}
       />
-      {deposits.loading && <output className="text-dim">Loading treasury exclusions at the TVL snapshot…</output>}
       {deposits.unavailable && (
         <div className="error-retry">
           <p>

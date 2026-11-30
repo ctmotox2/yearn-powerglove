@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DIRECT_DEPOSIT_REGISTRY } from '@/constants/direct-deposit-registry'
 import type { DepositBalances } from '@/lib/direct-deposit-balances'
+import { fetchKongVaultListRaw } from '@/lib/kong-vault-client'
 import { EffectiveFeesTable } from './EffectiveFeesTable'
 import type { FeeStackSummary } from './types'
 import type { OriginAudit, OriginGraph } from './vault-origin'
@@ -17,7 +18,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>
 }))
 vi.mock('@/lib/kong-vault-client', () => ({
-  fetchKongVaultListRaw: async () => [],
+  fetchKongVaultListRaw: vi.fn(async () => []),
   fetchKongVaultSnapshotRaw: async () => null
 }))
 vi.mock('@/lib/kong-strategy-names', () => ({ fetchStrategyDisplayNames: async () => ({}) }))
@@ -169,6 +170,21 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.clear()
 })
 
+it('shows treasury-adjusted TVL while the vault catalog is pending and after it fails', async () => {
+  let rejectCatalog!: (error: Error) => void
+  vi.mocked(fetchKongVaultListRaw).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      rejectCatalog = reject
+    })
+  )
+  show()
+  await waitFor(() => expect(within(vaultRow()).getByText('$90')).toBeTruthy())
+  expect(fetchKongVaultListRaw).toHaveBeenCalledOnce()
+  await act(async () => rejectCatalog(new Error('Catalog unavailable')))
+  await waitFor(() => expect(clients[0].getQueryState(['fee-vault-type-catalog'])?.status).toBe('error'))
+  expect(within(vaultRow()).getByText('$90')).toBeTruthy()
+})
+
 it('adjusts collapsed rows and sorting, moves treasury into excluded capital, and preserves source aggregates', async () => {
   const original = JSON.stringify({ stack, audit, graph })
   show()
@@ -186,11 +202,11 @@ it('adjusts collapsed rows and sorting, moves treasury into excluded capital, an
   expect(within(treasury.querySelector('summary')!).getByText('$30')).toBeTruthy()
   expect(within(excluded).getByText('$110')).toBeTruthy()
   expect(within(screen.getByRole('region', { name: 'Selected vault' })).getByText('$90')).toBeTruthy()
-  const downstream = screen.getByRole('region', { name: 'Downstream included capital' })
-  expect(within(downstream).getByText('$45')).toBeTruthy()
-  expect(within(downstream).getByText('$36')).toBeTruthy()
-  expect(within(downstream).getByText('$9')).toBeTruthy()
-  expect(within(downstream).getByText('$90')).toBeTruthy()
+  const downstream = screen.getByRole('region', { name: 'Downstream allocations' })
+  expect(within(downstream).getByText('$100')).toBeTruthy()
+  expect(within(downstream).getByText('$80')).toBeTruthy()
+  expect(within(downstream).getByText('$20')).toBeTruthy()
+  expect(within(downstream).getByText('$200')).toBeTruthy()
   expect(JSON.stringify({ stack, audit, graph })).toBe(original)
   expect(readBatch).toHaveBeenCalledTimes(1)
 })
@@ -232,6 +248,8 @@ it('isolates delayed balances when the selected publication changes', async () =
   readBatch.mockImplementation(async (_, __, block) => (block === 10n ? pending : balances()))
   const rendered = show()
   await waitFor(() => expect(readBatch).toHaveBeenCalledTimes(1))
+  expect(screen.getByLabelText('Loading Adjusted TVL and Fees by Vault')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Fee breakdown for Treasury vault' })).toBeNull()
   currentAudit = { ...audit, datasetId: 'new' }
   currentGraph = { ...graph, datasetId: 'new', asOfTimestamp: 2000 }
   rendered.rerender(rendered.element({ ...stack, meta: { tvlDatasetId: 'new' } }))
