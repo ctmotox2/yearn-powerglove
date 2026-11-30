@@ -71,7 +71,7 @@ export function EffectiveFeesTable({
   const { sorted: sortStacks } = stackSort
   const [stackSearch, setStackSearch] = useState('')
   const [stackTypeFilter, setStackTypeFilter] = useState('all')
-  const { data: vaultMetadata, isLoading: metadataLoading } = useQuery({
+  const { data: vaultMetadata } = useQuery({
     queryKey: ['fee-vault-type-catalog'],
     queryFn: fetchKongVaultListRaw,
     staleTime: 15 * 60 * 1000,
@@ -180,7 +180,7 @@ export function EffectiveFeesTable({
     ]
   )
 
-  if (metadataLoading || graphLoading || audit.loading || deposits.loading) return <StatsTableSkeleton />
+  if (graphLoading || audit.loading || deposits.loading) return <StatsTableSkeleton />
 
   const tableHeader = (compact: boolean, key: string, label: string, className = '') =>
     compact ? { children: label, className } : stackSort.th(key, label, className)

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { DIRECT_DEPOSIT_REGISTRY } from '@/constants/direct-deposit-registry'
 import type { DepositBalances } from '@/lib/direct-deposit-balances'
+import { fetchKongVaultListRaw } from '@/lib/kong-vault-client'
 import { EffectiveFeesTable } from './EffectiveFeesTable'
 import type { FeeStackSummary } from './types'
 import type { OriginAudit, OriginGraph } from './vault-origin'
@@ -17,7 +18,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>
 }))
 vi.mock('@/lib/kong-vault-client', () => ({
-  fetchKongVaultListRaw: async () => [],
+  fetchKongVaultListRaw: vi.fn(async () => []),
   fetchKongVaultSnapshotRaw: async () => null
 }))
 vi.mock('@/lib/kong-strategy-names', () => ({ fetchStrategyDisplayNames: async () => ({}) }))
@@ -167,6 +168,21 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   for (const client of clients.splice(0)) client.clear()
+})
+
+it('shows treasury-adjusted TVL while the vault catalog is pending and after it fails', async () => {
+  let rejectCatalog!: (error: Error) => void
+  vi.mocked(fetchKongVaultListRaw).mockReturnValueOnce(
+    new Promise((_, reject) => {
+      rejectCatalog = reject
+    })
+  )
+  show()
+  await waitFor(() => expect(within(vaultRow()).getByText('$90')).toBeTruthy())
+  expect(fetchKongVaultListRaw).toHaveBeenCalledOnce()
+  await act(async () => rejectCatalog(new Error('Catalog unavailable')))
+  await waitFor(() => expect(clients[0].getQueryState(['fee-vault-type-catalog'])?.status).toBe('error'))
+  expect(within(vaultRow()).getByText('$90')).toBeTruthy()
 })
 
 it('adjusts collapsed rows and sorting, moves treasury into excluded capital, and preserves source aggregates', async () => {

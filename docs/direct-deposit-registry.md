@@ -1,7 +1,7 @@
 # Registered direct deposit sources
 
 The **Adjusted TVL and Fees by Vault** table excludes Yearn treasury deposits from
-its adjusted TVL and included downstream capital. Expanded rows show these wallets
+its adjusted TVL and direct-deposit subtotal. Expanded rows show these wallets
 in the muted **Upstream · excluded** section. Alchemix deposits (where applicable)
 and Other direct deposits remain included. This is a table-only adjustment: aggregate
 TVL, history, reported TVL, canonical product membership, and published fee rates
@@ -57,9 +57,11 @@ the MYT contract itself must not be counted again.
   target, so treasury exclusions do not repeat excluded Yearn ownership. A vault
   already excluded through the canonical bridge policy gets no additional treasury
   deduction.
-- Deduct each member's known treasury amount from its canonical external capital,
-  then attribute its remaining capital downstream using the existing allocation
-  graph. Combined products still count each member and internal transfer once.
+- Deduct each member's known treasury amount from its canonical external capital
+  to calculate adjusted TVL.
+- Downstream strategy positions show the full published allocation from the selected
+  vault, including capital from treasury and upstream depositors. Idle funds appear
+  separately. Combined products count each internal transfer once.
 - The remainder is available only when all source amounts are known and fit
   within the published direct total. Failed reads, missing supply/prices, or
   reconciliation conflicts show a dash for affected adjusted amounts and allow retry.
