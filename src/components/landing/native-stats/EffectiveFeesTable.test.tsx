@@ -150,7 +150,7 @@ const clients: QueryClient[] = []
 function Table({ metadata }: { metadata?: KongVaultListItem[] }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
-  if (metadata) client.setQueryData(['fee-vault-type-catalog'], metadata)
+  client.setQueryData(['fee-vault-type-catalog'], metadata ?? [])
   return (
     <QueryClientProvider client={client}>
       <EffectiveFeesTable feeStack={stack} vaults={[]} chainSelector={null} />
@@ -165,7 +165,7 @@ afterEach(() => {
   urls = []
   mismatch = false
 })
-it('preserves the canonical vault list and rates while showing reported, upstream, and adjusted downstream capital', () => {
+it('preserves the canonical vault list and rates while showing reported, upstream, and gross downstream capital', () => {
   render(
     <Table metadata={[root.vault, { ...stack.chains[0].root.vault, name: 'Upstream vault' }, root.children[0].vault]} />
   )
@@ -197,13 +197,13 @@ it('preserves the canonical vault list and rates while showing reported, upstrea
   expect(upstreamCard.hasAttribute('open')).toBe(true)
   expect(within(upstream).getByText('5.0% | 0.15%')).toBeTruthy()
   const selected = within(diagram).getByRole('region', { name: 'Selected vault' })
-  const downstream = within(diagram).getByRole('region', { name: 'Downstream included capital' })
+  const downstream = within(diagram).getByRole('region', { name: 'Downstream allocations' })
   expect(within(selected).getByText('$120')).toBeTruthy()
   expect(within(selected).getByText('$200')).toBeTruthy()
   const direct = within(diagram).getByRole('region', { name: 'Direct deposits' })
   expect(within(direct).getByText('Direct (non-Yearn) deposits')).toBeTruthy()
   expect(within(direct).getByText('$120')).toBeTruthy()
-  expect(within(downstream).getByText('$120')).toBeTruthy()
+  expect(within(downstream).getByText('$200')).toBeTruthy()
   const downstreamLink = within(downstream).getByRole('link', { name: 'Open Downstream vault Powerglove page' })
   expect(downstreamLink.getAttribute('href')).toBe('/vaults/1/0xchild')
   const downstreamCard = downstreamLink.closest('details')!
@@ -215,8 +215,8 @@ it('preserves the canonical vault list and rates while showing reported, upstrea
   expect(downstreamCard.hasAttribute('open')).toBe(false)
   expect(within(downstream).queryByRole('link', { name: /ordinary/ })).toBeNull()
   expect(within(downstream).getByText('Idle funds')).toBeTruthy()
-  expect(within(downstream).getByText('$12')).toBeTruthy()
-  expect(within(downstream).getByText('$48')).toBeTruthy()
+  expect(within(downstream).getByText('$20')).toBeTruthy()
+  expect(within(downstream).getByText('$80')).toBeTruthy()
   expect(screen.queryByText('Methodology')).toBeNull()
   expect(screen.queryByText(/Effective fees for a direct deposit/)).toBeNull()
   expect(screen.getByText('19.0%')).toBeTruthy()
@@ -269,6 +269,7 @@ it('does not show upstream details from a mismatched publication', () => {
 it('shows canonical product effective fees while keeping the selected layer own fees separate', () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
+  client.setQueryData(['fee-vault-type-catalog'], [])
   const productRoot = { ...root, perfFee: 0, mgmtFee: 0 }
   const locked = { ...productRoot, vault: { ...root.vault, address: '0xlocked', name: 'Locked member' } }
   const entry = {
@@ -297,6 +298,7 @@ it('shows canonical product effective fees while keeping the selected layer own 
 it('omits a known-zero upstream section while keeping downstream allocations', () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
+  client.setQueryData(['fee-vault-type-catalog'], [])
   render(
     <QueryClientProvider client={client}>
       <EffectiveFeeCapitalDetails
@@ -311,7 +313,7 @@ it('omits a known-zero upstream section while keeping downstream allocations', (
   )
   expect(screen.queryByRole('region', { name: 'Upstream excluded capital' })).toBeNull()
   expect(screen.getByRole('region', { name: 'Direct deposits' })).toBeTruthy()
-  expect(screen.getByRole('region', { name: 'Downstream included capital' })).toBeTruthy()
+  expect(screen.getByRole('region', { name: 'Downstream allocations' })).toBeTruthy()
   expect(screen.getByText('Idle funds')).toBeTruthy()
 })
 
@@ -331,6 +333,7 @@ it.each([
 it('returns to the first effective-fee page when the shared chain changes', () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
+  client.setQueryData(['fee-vault-type-catalog'], [])
   const entries = Array.from({ length: 40 }, (_, index) => {
     const vault = { address: `0xvault${index}`, chainId: index < 35 ? 1 : 10, name: `Vault ${index}` }
     return { ...stack.entries![0], vault, roots: [{ ...root, vault }], adjustedTvlUsd: 100 - index }
@@ -390,6 +393,7 @@ it('ranks five vaults by the selected category and moves filtering and paginatio
   mobileView = true
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   clients.push(client)
+  client.setQueryData(['fee-vault-type-catalog'], [])
   const entries = Array.from({ length: 12 }, (_, index) => ({
     ...stack.entries![0],
     vault: { address: `0xvault${index}`, chainId: 1, name: `Vault ${index}` },

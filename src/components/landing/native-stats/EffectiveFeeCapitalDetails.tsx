@@ -78,7 +78,7 @@ function DownstreamBranch({
         names={isContract ? [vault] : []}
         name={node.vault.name ?? undefined}
         amount={node.capitalUsd}
-        amountLabel={node.kind === 'idle' ? 'Adjusted idle' : 'Adjusted allocation'}
+        amountLabel={node.kind === 'idle' ? 'Idle balance' : 'Allocation'}
         navigable={navigable}
       >
         {member && <span className="fee-flow-label">Product member</span>}
@@ -235,8 +235,8 @@ export function EffectiveFeeCapitalDetails({
             <LayerFees performance={row.root.perfFee} management={row.root.mgmtFee} />
           </article>
         </section>
-        <section className="fee-flow-stage fee-flow-downstream" aria-label="Downstream included capital">
-          <h3>Downstream · included</h3>
+        <section className="fee-flow-stage fee-flow-downstream" aria-label="Downstream allocations">
+          <h3>Downstream allocations</h3>
           {branches ? (
             branches.length ? (
               <div className="fee-flow-branches">
@@ -260,12 +260,16 @@ export function EffectiveFeeCapitalDetails({
               </div>
             )
           ) : (
-            <div className="fee-flow-empty">Adjusted downstream allocations are unavailable for this publication.</div>
+            <div className="fee-flow-empty">Downstream allocations are unavailable for this publication.</div>
           )}
           <div className="fee-flow-total">
             <span>Total downstream</span>
             <strong>
-              {monthlyUsd(branches ? branches.reduce((total, node) => total + (node.capitalUsd ?? 0), 0) : null)}
+              {monthlyUsd(
+                branches?.every((node) => node.capitalUsd !== null)
+                  ? branches.reduce((total, node) => total + (node.capitalUsd ?? 0), 0)
+                  : null
+              )}
             </strong>
           </div>
         </section>

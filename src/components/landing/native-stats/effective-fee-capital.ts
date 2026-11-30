@@ -57,41 +57,33 @@ export function effectiveFeeCapital(
   )
   const publishedAdjusted = directDepositTvl(row, adjustedByVault)
   const adjusted = treasuryAdjustedTvl(row, adjustedByVault, treasuryByVault)
-  const rootAdjusted = roots.map((root) => vaults.get(rootId(root))?.countedTvlUsd)
   const treasuryExcluded = sumKnown(
     roots.map((root) => treasuryByVault.get(rootId(root)) ?? (treasuryByVault.has(rootId(root)) ? null : 0))
   )
-  const includedRoots = roots.map((root, index) => {
-    const excluded = treasuryByVault.get(rootId(root)) ?? (treasuryByVault.has(rootId(root)) ? null : 0)
-    const published = rootAdjusted[index]
-    return typeof published === 'number' && excluded !== null && excluded >= 0 && excluded <= published + 0.01
-      ? Math.max(0, published - excluded)
-      : null
-  })
-  const adjustedSum = sumKnown(rootAdjusted)
-  // Keep the canonical product total; never invent an allocation between members.
-  const consistent =
-    publishedAdjusted !== null &&
-    adjusted !== null &&
-    includedRoots.every((value) => value !== null) &&
-    adjustedSum !== null &&
-    Math.abs(publishedAdjusted - adjustedSum) < 0.01 &&
-    roots.every((root, index) => {
-      const reportedRoot = vaults.get(rootId(root))?.tvlUsd
-      const adjustedRoot = rootAdjusted[index]
-      return (
-        typeof reportedRoot === 'number' &&
-        typeof adjustedRoot === 'number' &&
-        adjustedRoot >= 0 &&
-        adjustedRoot <= reportedRoot + 0.01 &&
-        Math.abs(root.capitalUsd - reportedRoot) < 0.01
-      )
-    })
   const matched = !!datasetId && graph?.datasetId === datasetId
+  // Internal member deposits are already followed through the depositing member's branch.
+  const internalEdges = matched ? internalProductEdges(row, graph) : []
+  const allocations = roots.map((root) => {
+    const id = rootId(root)
+    const gross = vaults.get(id)?.tvlUsd
+    const internal = sumKnown(
+      internalEdges.filter((edge) => edge.targetNodeId === id).map((edge) => edge.deductedTvlUsd)
+    )
+    if (
+      typeof gross !== 'number' ||
+      !Number.isFinite(gross) ||
+      gross < 0 ||
+      internal === null ||
+      internal < 0 ||
+      internal > gross + 0.01
+    )
+      return null
+    return { vault: root.vault, capitalUsd: Math.max(0, gross - internal) }
+  })
   const memberRoots =
-    consistent && matched
+    matched && allocations.every((allocation) => allocation !== null)
       ? downstreamCapital(
-          roots.map((root, index) => ({ vault: root.vault, capitalUsd: includedRoots[index]! })),
+          allocations,
           vaults,
           graph,
           new Map([
@@ -101,8 +93,8 @@ export function effectiveFeeCapital(
         )
       : null
   const downstreamRoots =
-    combinedProduct && memberRoots && adjusted !== null
-      ? combineProductAllocations(row, memberRoots, adjusted)
+    combinedProduct && memberRoots && reported !== null
+      ? combineProductAllocations(row, memberRoots, reported)
       : memberRoots
   const excludedBridges = matched
     ? sumKnown(
@@ -117,11 +109,11 @@ export function effectiveFeeCapital(
       : null
   const upstream = difference !== null && difference >= -0.01 ? Math.max(0, difference) : null
   const positions: UpstreamFeeCapital[] = []
-  const internalEdges = matched ? new Set(internalProductEdges(row, graph).map((edge) => edge.id)) : new Set<string>()
+  const internalIds = new Set(internalEdges.map((edge) => edge.id))
   if (matched) {
     const nodes = new Map(graph.nodes.map((node) => [node.id, node]))
     for (const edge of graph.edges) {
-      if (internalEdges.has(edge.id)) continue
+      if (internalIds.has(edge.id)) continue
       if (!members.has(edge.targetNodeId) || typeof edge.deductedTvlUsd !== 'number' || edge.deductedTvlUsd <= 0)
         continue
       const source = nodes.get(edge.sourceNodeId)
