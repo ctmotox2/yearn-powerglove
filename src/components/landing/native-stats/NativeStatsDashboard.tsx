@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { ChevronDown } from 'lucide-react'
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useMemo, useState } from 'react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { AuditPanel } from './AuditPanel'
 import { ComparisonPanel } from './ComparisonPanel'
@@ -12,6 +12,7 @@ import { SharedStatsChartControls } from './SharedStatsChartControls'
 import { StatsChainSelector } from './StatsChainSelector'
 import { StatsContext, type StatsDensity, StatsTimeRangeContext } from './StatsContext'
 import { TvlOverview } from './TvlOverview'
+import { useStatsHeaderOffset } from './useStatsHeaderOffset'
 import { VaultBreakdown2 } from './VaultBreakdown2'
 import './styles.css'
 
@@ -45,21 +46,7 @@ export function NativeStatsDashboard({ analysis = false }: { analysis?: boolean 
   const [chainFilter, setChainFilter] = useState('all')
   const density: StatsDensity = 'comfortable'
   const [lastFetchedAt, setLastFetchedAt] = useState<number | null>(null)
-  const sectionRef = useRef<HTMLElement>(null)
-
-  useLayoutEffect(() => {
-    const section = sectionRef.current
-    const header = document.querySelector('header')
-    if (!section || !header) return
-
-    const updateOffsets = () => {
-      section.style.setProperty('--stats-header-height', `${header.getBoundingClientRect().height}px`)
-    }
-    updateOffsets()
-    const observer = new ResizeObserver(updateOffsets)
-    observer.observe(header)
-    return () => observer.disconnect()
-  }, [])
+  const sectionRef = useStatsHeaderOffset()
 
   const contextValue = useMemo(
     () => ({ chainFilter, density, lastFetchedAt, setLastFetchedAt }),
