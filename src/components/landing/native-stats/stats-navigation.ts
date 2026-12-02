@@ -1,6 +1,7 @@
 export const STATS_TABS = [
   { key: 'overview', label: 'TVL' },
   { key: 'fees', label: 'Fees' },
+  { key: 'exposure', label: 'Exposure' },
   { key: 'analysis', label: 'Other Analysis' }
 ] as const
 

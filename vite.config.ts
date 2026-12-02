@@ -44,7 +44,8 @@ export default defineConfig(({ mode }) => {
       }
       await proxyYearnData(req, response, {
         target: yearnDataApiTarget,
-        token: env.YEARN_DATA_API_PROTECTION_BYPASS
+        token: env.YEARN_DATA_API_PROTECTION_BYPASS,
+        exposureSnapshotUrl: env.YEARN_EXPOSURE_SNAPSHOT_URL
       })
       // Tell Vite the response was handled after its host check, without proxying it again.
       return req.url ?? '/'

@@ -12,6 +12,7 @@
     "vite.config.ts",
     "api/yearn-data.ts",
     "api/vault-page.ts",
+    "src/lib/exposure-snapshot.ts",
     "src/lib/fee-api-contract.ts",
     "src/lib/harvest-api-contract.ts"
   ]

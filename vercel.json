@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/api/exposure",
+      "destination": "/api/yearn-data?__statsPath=/api/exposure"
+    },
+    {
       "source": "/api/harvests",
       "destination": "/api/yearn-data?__statsPath=/api/harvests"
     },

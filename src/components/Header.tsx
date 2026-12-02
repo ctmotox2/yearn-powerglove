@@ -9,21 +9,33 @@ const headerNavLinkClassName =
   'rounded-none border-b-2 border-transparent px-3 pt-3.5 pb-2.5 text-sm transition-colors hover:text-foreground'
 
 export default function Header() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const { pathname, search } = useRouterState({ select: (state) => state.location })
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const mobileMenuId = useId()
+  const isExposure = (pathname === '/stats' || pathname === '/stats/') && search.tab === 'exposure'
   const navigation = [
     {
-      to: '/vaults' as const,
+      to: '/vaults',
+      search: undefined,
+      exact: false,
       label: 'Vaults',
       active: pathname === '/' || pathname === '/vaults' || pathname.startsWith('/vaults/')
     },
     {
-      to: '/stats' as const,
+      to: '/stats',
+      search: undefined,
+      exact: true,
       label: 'Stats',
-      active: pathname === '/stats' || pathname.startsWith('/stats/')
+      active: !isExposure && (pathname === '/stats' || pathname.startsWith('/stats/'))
+    },
+    {
+      to: '/stats',
+      search: { tab: 'exposure' },
+      exact: true,
+      label: 'Exposure',
+      active: isExposure
     }
-  ]
+  ] as const
 
   useEffect(() => {
     const desktopHeaderQuery = window.matchMedia('(min-width: 500px)')
@@ -62,9 +74,10 @@ export default function Header() {
           <nav className="hidden items-center gap-1 min-[500px]:flex" aria-label="Primary">
             {navigation.map((item) => (
               <Link
-                key={item.to}
+                key={item.label}
                 to={item.to}
-                activeOptions={{ exact: false, includeSearch: false }}
+                search={item.search}
+                activeOptions={{ exact: item.exact, includeSearch: item.exact }}
                 aria-current={item.active ? 'page' : undefined}
                 className={`${headerNavLinkClassName} ${item.active ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'}`}
               >
@@ -108,10 +121,11 @@ export default function Header() {
                     >
                       <nav className="flex flex-col" aria-label="Mobile primary">
                         {navigation.map((item) => (
-                          <DialogPrimitive.Close key={item.to} asChild>
+                          <DialogPrimitive.Close key={item.label} asChild>
                             <Link
                               to={item.to}
-                              activeOptions={{ exact: false, includeSearch: false }}
+                              search={item.search}
+                              activeOptions={{ exact: item.exact, includeSearch: item.exact }}
                               aria-current={item.active ? 'page' : undefined}
                               className={`py-3 text-sm hover:text-foreground ${item.active ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'}`}
                             >
