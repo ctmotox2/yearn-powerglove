@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { CHAIN_ID_TO_BLOCK_EXPLORER, CHAIN_ID_TO_NAME, type ChainId } from '@/constants/chains'
 import {
   assetKey,
@@ -16,13 +16,12 @@ import {
   scopedExposure,
   type UnderlyingAllocation
 } from '@/lib/exposure-snapshot'
-import { CHAIN_NAMES, CHAIN_SHORT, fmt, pct, powergloveVaultPath, shortAddr, useFetch } from './hooks'
-import { buildAdjustedChainTvl, type LegacyTvlSummary, normalizeTvlSummary } from './tvl-summary'
-import type { TvlSummary } from './types'
+import { CHAIN_NAMES, fmt, pct, powergloveVaultPath, shortAddr } from './hooks'
 import './styles.css'
 import './exposure.css'
 
-const chainName = (id: number) => CHAIN_ID_TO_NAME[id as ChainId] ?? `Chain ${id}`
+const chainName = (id: number) => CHAIN_ID_TO_NAME[id as ChainId] ?? CHAIN_NAMES[id] ?? `Chain ${id}`
+const MIN_VISIBLE_EXPOSURE_USD = 100
 const MORPHO_MARKET_CHAINS: Record<number, string> = {
   1: 'ethereum',
   137: 'polygon',
@@ -147,59 +146,116 @@ function exportPositions(rows: ExposurePosition[], day: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLinks }) {
-  const markets = [...groupBy(rows, marketKey)].sort(
-    ([, a], [, b]) => (exposureTotal(b) ?? 0) - (exposureTotal(a) ?? 0)
+function rankedExposureGroups(groups: Map<string, ExposurePosition[]>) {
+  return Array.from(groups, ([id, positions]) => {
+    const usd = exposureTotal(positions)
+    const unpriced = positions.filter((position) => position.usd === null).length
+    return {
+      id,
+      positions,
+      usd,
+      unpriced,
+      small: usd !== null && unpriced === 0 && Math.abs(usd) < MIN_VISIBLE_EXPOSURE_USD
+    }
+  }).sort((a, b) => Math.abs(b.usd ?? 0) - Math.abs(a.usd ?? 0))
+}
+
+function SourceVaults({ positions, vaults }: { positions: ExposurePosition[]; vaults: VaultLinks }) {
+  const sources = rankedExposureGroups(
+    groupBy(
+      positions,
+      (position) => `${position.rootChainId ?? position.chainId}:${position.rootAddress.toLowerCase()}`
+    )
+  )
+  const smallSources = sources.filter((source) => source.small)
+  const renderSource = ({ id, positions: [source], usd }: (typeof sources)[number]) => (
+    <small key={id}>
+      <LabelLink
+        label={source.root}
+        link={targetLink(source.rootChainId ?? source.chainId, source.rootAddress, vaults)}
+      />{' '}
+      · {fmt(usd, 2)}
+    </small>
   )
   return (
-    <div className="exposure-table-wrap">
-      <table className="exposure-table">
-        <thead>
-          <tr>
-            <th>Market</th>
-            <th>Asset</th>
-            <th>Net USD</th>
-            <th>Source vaults / wallets</th>
-            <th>Evidence</th>
-          </tr>
-        </thead>
-        <tbody>
-          {markets.map(([key, positions]) => {
-            const row = positions[0]
-            const sources = groupBy(positions, (p) => `${p.rootChainId ?? p.chainId}:${p.rootAddress.toLowerCase()}`)
-            const unpriced = positions.filter((p) => p.usd === null).length
-            return (
-              <tr key={key}>
-                <td>
-                  <LabelLink label={row.market} link={targetLink(row.chainId, row.marketId, vaults, row.protocol)} />
-                  <small>{chainName(row.chainId)}</small>
-                </td>
-                <td>{row.asset}</td>
-                <td>
-                  {fmt(exposureTotal(positions), 2)}
-                  {unpriced > 0 && <small>{unpriced} unpriced</small>}
-                </td>
-                <td>
-                  {[...sources].map(([sourceId, sourceRows]) => {
-                    const source = sourceRows[0]
-                    return (
-                      <small key={sourceId}>
-                        <LabelLink
-                          label={source.root}
-                          link={targetLink(source.rootChainId ?? source.chainId, source.rootAddress, vaults)}
-                        />{' '}
-                        · {fmt(exposureTotal(sourceRows), 2)}
-                      </small>
-                    )
-                  })}
-                </td>
-                <td>{[...new Set(positions.map((p) => evidence[p.quality] ?? p.quality))].join(', ')}</td>
+    <>
+      {sources.filter((source) => !source.small).map(renderSource)}
+      {smallSources.length > 0 && (
+        <details className="exposure-more-vaults">
+          <summary>More vaults ({smallSources.length})</summary>
+          {smallSources.map(renderSource)}
+        </details>
+      )}
+    </>
+  )
+}
+
+function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLinks }) {
+  const [showSmallMarkets, setShowSmallMarkets] = useState(false)
+  const marketRowsId = useId()
+  const markets = useMemo(() => rankedExposureGroups(groupBy(rows, marketKey)), [rows])
+  const smallMarketCount = markets.filter((market) => market.small).length
+  const visibleMarkets = showSmallMarkets ? markets : markets.filter((market) => !market.small)
+  return (
+    <>
+      <div id={marketRowsId} className="exposure-table-wrap">
+        {visibleMarkets.length > 0 ? (
+          <table className="exposure-table">
+            <thead>
+              <tr>
+                <th>Market</th>
+                <th>Asset</th>
+                <th>Net USD</th>
+                <th>Source vaults / wallets</th>
+                <th>Evidence</th>
               </tr>
-            )
-          })}
-        </tbody>
-      </table>
-    </div>
+            </thead>
+            <tbody>
+              {visibleMarkets.map(({ id, positions, usd, unpriced }) => {
+                const row = positions[0]
+                return (
+                  <tr key={id}>
+                    <td>
+                      <LabelLink
+                        label={row.market}
+                        link={targetLink(row.chainId, row.marketId, vaults, row.protocol)}
+                      />
+                      <small>{chainName(row.chainId)}</small>
+                    </td>
+                    <td>{row.asset}</td>
+                    <td>
+                      {fmt(usd, 2)}
+                      {unpriced > 0 && <small>{unpriced} unpriced</small>}
+                    </td>
+                    <td>
+                      <SourceVaults positions={positions} vaults={vaults} />
+                    </td>
+                    <td>
+                      {[...new Set(positions.map((position) => evidence[position.quality] ?? position.quality))].join(
+                        ', '
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <p className="exposure-muted">All markets in this group are below {fmt(MIN_VISIBLE_EXPOSURE_USD)}.</p>
+        )}
+      </div>
+      {smallMarketCount > 0 && (
+        <button
+          type="button"
+          className="page-btn exposure-more-markets"
+          aria-controls={marketRowsId}
+          aria-expanded={showSmallMarkets}
+          onClick={() => setShowSmallMarkets((shown) => !shown)}
+        >
+          {showSmallMarkets ? 'Fewer markets' : `More markets (${smallMarketCount})`}
+        </button>
+      )}
+    </>
   )
 }
 
@@ -332,15 +388,11 @@ function ProtocolGroup({ protocol, rows, vaults }: { protocol: string; rows: Exp
   )
 }
 
-function ExposureBreakdowns({ positions, tvl }: { positions: ExposurePosition[]; tvl: TvlSummary | null }) {
+function ExposureBreakdowns({ positions }: { positions: ExposurePosition[] }) {
   const valued = scopedExposure(positions, 'products').filter((row) => row.usd !== null)
-  const chains = tvl?.tvlByChain
-    ? buildAdjustedChainTvl(tvl, 'all').map(({ chain, tvl: usd }) => ({
-        id: chain,
-        label: CHAIN_NAMES[Number(chain)] || CHAIN_SHORT[Number(chain)] || chain,
-        usd
-      }))
-    : []
+  const chains = [...groupBy(valued, (row) => row.chainId)]
+    .map(([id, rows]) => ({ id, label: chainName(id), usd: exposureTotal(rows) ?? 0 }))
+    .sort((a, b) => b.usd - a.usd)
   const assets = [...groupBy(valued, assetKey)]
     .map(([id, rows]) => ({
       id,
@@ -353,31 +405,26 @@ function ExposureBreakdowns({ positions, tvl }: { positions: ExposurePosition[];
     topAssets.push({ id: 'other', label: 'Other assets', usd: assets.slice(10).reduce((sum, row) => sum + row.usd, 0) })
   }
   const groups = [
-    { label: 'Powerglove TVL by chain', rows: chains, decimals: 1 },
-    { label: 'Product exposure by asset', rows: topAssets, decimals: 2 }
-  ].filter(({ rows }) => rows.length)
-  if (!groups.length) return null
+    { label: 'Product exposure by chain', rows: chains },
+    { label: 'Product exposure by asset', rows: topAssets }
+  ]
+  if (!valued.length) return null
   return (
-    <details className="card exposure-disclosure">
-      <summary>
-        <strong>TVL and exposure breakdowns</strong>
-      </summary>
-      <div className="exposure-breakdown">
-        {groups.map((group) => (
-          <div key={group.label}>
-            <h2>{group.label}</h2>
-            <dl>
-              {group.rows.map((row) => (
-                <div key={row.id}>
-                  <dt>{row.label}</dt>
-                  <dd>{fmt(row.usd, group.decimals)}</dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        ))}
-      </div>
-    </details>
+    <div className="card exposure-breakdown">
+      {groups.map((group) => (
+        <section key={group.label} aria-label={group.label}>
+          <h2>{group.label}</h2>
+          <dl>
+            {group.rows.map((row) => (
+              <div key={row.id}>
+                <dt>{row.label}</dt>
+                <dd>{fmt(row.usd, 2)}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ))}
+    </div>
   )
 }
 
@@ -386,9 +433,15 @@ function TreasuryHoldings({ snapshot, rows }: { snapshot: ExposureSnapshot; rows
   const grouped = [...groupBy(rows, assetKey)].sort(([, a], [, b]) => (exposureTotal(b) ?? 0) - (exposureTotal(a) ?? 0))
   return (
     <section className="card" aria-labelledby="exposure-treasury-heading">
-      <h2 id="exposure-treasury-heading">Available treasury holdings</h2>
-      <p>Operating wallet balances marked available in Yearn’s treasury inventory.</p>
-      {inventory?.ok && <p className="exposure-muted">Inventory observed {asOf(inventory.asOf)}.</p>}
+      <h2 id="exposure-treasury-heading">Treasury</h2>
+      <p className="exposure-treasury-summary">
+        <span>Available operating balances</span>
+        <strong>{fmt(exposureTotal(rows), 2)}</strong>
+      </p>
+      <p className="exposure-muted">
+        USD estimate for priced operating wallet balances marked available in Yearn’s treasury inventory.
+        {inventory?.asOf && ` Observed ${asOf(inventory.asOf)}.`}
+      </p>
       {grouped.length ? (
         <div className="exposure-table-wrap">
           <table className="exposure-table">
@@ -650,8 +703,6 @@ async function fetchExposure(signal: AbortSignal) {
 }
 
 export function ExposurePanel() {
-  const powergloveTvl = useFetch<LegacyTvlSummary>('/api/tvl')
-  const tvl = powergloveTvl.data ? normalizeTvlSummary(powergloveTvl.data) : null
   const query = useQuery({
     queryKey: ['yearn-exposure-snapshot'],
     queryFn: ({ signal }) => fetchExposure(signal),
@@ -685,30 +736,6 @@ export function ExposurePanel() {
             </p>
           )}
         </header>
-        <div className="metric-grid">
-          <article className="metric" aria-label="Powerglove total TVL" aria-busy={powergloveTvl.loading}>
-            <span>Total TVL · Powerglove</span>
-            <strong>{fmt(tvl?.totalTvl)}</strong>
-            {tvl?.asOfTimestamp && <small>As of {asOf(tvl.asOfTimestamp * 1000)}</small>}
-            {powergloveTvl.loading && <small>Loading TVL…</small>}
-            {powergloveTvl.error && (
-              <small>
-                TVL unavailable.{' '}
-                <button type="button" className="underline" onClick={powergloveTvl.retry}>
-                  Retry TVL
-                </button>
-              </small>
-            )}
-          </article>
-          <article className="metric" aria-label="Available treasury">
-            <span>Available treasury</span>
-            <strong>{fmt(exposureTotal(holdings), 2)}</strong>
-            {snapshot?.treasuryReconciliation?.asOf && (
-              <small>As of {asOf(snapshot.treasuryReconciliation.asOf)}</small>
-            )}
-          </article>
-        </div>
-        <ExposureBreakdowns positions={snapshot?.positions ?? []} tvl={tvl} />
         {query.isPending && (
           <p role="status" className="card">
             Loading exposure snapshot…
@@ -724,6 +751,7 @@ export function ExposurePanel() {
         )}
         {snapshot && (
           <>
+            <ExposureBreakdowns positions={snapshot.positions} />
             <p className="exposure-coverage-note">
               <strong>Partial exposure coverage.</strong> Protocol, market, and asset amounts come from the dated
               exposure snapshot. Follow the source links and evidence labels to check individual positions.

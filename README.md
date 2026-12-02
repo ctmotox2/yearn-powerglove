@@ -27,7 +27,7 @@ bun install
 
 ## Exposure
 
-The **Exposure** tab shows protocol and market positions, available treasury holdings, underlying allocations and daily changes. Headline TVL and TVL by chain use the existing Powerglove TVL endpoint.
+The **Exposure** tab shows exposure by chain, asset, protocol and market, along with available operating balances, underlying allocations and daily changes. Smaller priced vault contributions and markets can be expanded in the protocol table. Totals and CSV export include all matching positions.
 
 Set `YEARN_EXPOSURE_SNAPSHOT_URL` for the Vercel deployment or in local `.env` to the full HTTPS URL of a published JSON feed with a `{ "snapshot": ... }` response. Powerglove reads the feed through `GET /api/exposure`. The feed publisher manages collection and scheduling independently.
 
