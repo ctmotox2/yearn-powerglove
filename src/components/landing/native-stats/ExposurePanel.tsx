@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { useId, useMemo, useState } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CHAIN_ID_TO_BLOCK_EXPLORER, CHAIN_ID_TO_NAME, type ChainId } from '@/constants/chains'
 import {
   assetKey,
@@ -11,17 +10,19 @@ import {
   groupBy,
   marketKey,
   readExposureSnapshot,
-  readySnapshotDay,
   safeSourceLink,
   scopedExposure,
   type UnderlyingAllocation
 } from '@/lib/exposure-snapshot'
-import { CHAIN_NAMES, fmt, pct, powergloveVaultPath, shortAddr } from './hooks'
+import { CHAIN_NAMES, CHAIN_SHORT, CHART_COLORS, fmt, pct, powergloveVaultPath, shortAddr, useFetch } from './hooks'
+import { buildAdjustedChainTvl, type LegacyTvlSummary, normalizeTvlSummary } from './tvl-summary'
+import type { TvlSummary } from './types'
+import { useStatsHeaderOffset } from './useStatsHeaderOffset'
 import './styles.css'
 import './exposure.css'
 
-const chainName = (id: number) => CHAIN_ID_TO_NAME[id as ChainId] ?? CHAIN_NAMES[id] ?? `Chain ${id}`
 const MIN_VISIBLE_EXPOSURE_USD = 100
+const chainName = (id: number) => CHAIN_ID_TO_NAME[id as ChainId] ?? CHAIN_NAMES[id] ?? `Chain ${id}`
 const MORPHO_MARKET_CHAINS: Record<number, string> = {
   1: 'ethereum',
   137: 'polygon',
@@ -190,6 +191,33 @@ function SourceVaults({ positions, vaults }: { positions: ExposurePosition[]; va
   )
 }
 
+function useExposureCutoff<T>(groups: T[], positionsOf: (group: T) => ExposurePosition[]) {
+  const [expanded, setExpanded] = useState(false)
+  const aboveCutoff = groups.filter((group) => {
+    const positions = positionsOf(group)
+    const total = exposureTotal(positions)
+    return (
+      total === null ||
+      Math.abs(total) >= MIN_VISIBLE_EXPOSURE_USD ||
+      positions.some((position) => position.usd === null)
+    )
+  })
+  const hiddenCount = groups.length - aboveCutoff.length
+  return {
+    visible: expanded ? groups : aboveCutoff,
+    toggle: hiddenCount > 0 && (
+      <button
+        type="button"
+        className="page-btn exposure-cutoff-toggle"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {expanded ? 'Show less' : `Show more (${hiddenCount} under $100)`}
+      </button>
+    )
+  }
+}
+
 function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLinks }) {
   const [showSmallMarkets, setShowSmallMarkets] = useState(false)
   const marketRowsId = useId()
@@ -198,7 +226,7 @@ function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLink
   const visibleMarkets = showSmallMarkets ? markets : markets.filter((market) => !market.small)
   return (
     <>
-      <div id={marketRowsId} className="exposure-table-wrap">
+      <div id={marketRowsId} className="exposure-market-table-wrap">
         {visibleMarkets.length > 0 ? (
           <table className="exposure-table">
             <thead>
@@ -247,12 +275,12 @@ function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLink
       {smallMarketCount > 0 && (
         <button
           type="button"
-          className="page-btn exposure-more-markets"
+          className="page-btn exposure-cutoff-toggle"
           aria-controls={marketRowsId}
           aria-expanded={showSmallMarkets}
           onClick={() => setShowSmallMarkets((shown) => !shown)}
         >
-          {showSmallMarkets ? 'Fewer markets' : `More markets (${smallMarketCount})`}
+          {showSmallMarkets ? 'Show less' : `Show more (${smallMarketCount} under $100)`}
         </button>
       )}
     </>
@@ -282,6 +310,7 @@ function ProtocolExposure({ snapshot }: { snapshot: ExposureSnapshot }) {
   const protocols = [...groupBy(rows, (row) => row.protocol)].sort(
     ([, a], [, b]) => Math.abs(exposureTotal(b) ?? 0) - Math.abs(exposureTotal(a) ?? 0)
   )
+  const { visible, toggle } = useExposureCutoff(protocols, ([, positions]) => positions)
   return (
     <section className="card" aria-labelledby="exposure-protocol-heading">
       <h2 id="exposure-protocol-heading">Protocol exposure</h2>
@@ -361,22 +390,38 @@ function ProtocolExposure({ snapshot }: { snapshot: ExposureSnapshot }) {
         </p>
       )}
       {protocols.length ? (
-        protocols.map(([protocol, positions]) => (
+        visible.map(([protocol, positions]) => (
           <ProtocolGroup key={protocol} protocol={protocol} rows={positions} vaults={snapshot.vaultLinks} />
         ))
       ) : (
         <p>No matching positions.</p>
       )}
+      {toggle}
     </section>
   )
 }
 
 function ProtocolGroup({ protocol, rows, vaults }: { protocol: string; rows: ExposurePosition[]; vaults: VaultLinks }) {
   const [expanded, setExpanded] = useState(false)
+  const summaryRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const summary = summaryRef.current
+    if (!expanded || !summary) return
+    const updateHeight = () => {
+      summary.parentElement?.style.setProperty('--protocol-title-height', `${summary.offsetHeight}px`)
+    }
+    updateHeight()
+    const observer = new ResizeObserver(updateHeight)
+    observer.observe(summary)
+    return () => observer.disconnect()
+  }, [expanded])
   const unpriced = rows.filter((row) => row.usd === null).length
   return (
-    <details className="exposure-disclosure" onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary>
+    <details
+      className="exposure-disclosure exposure-protocol"
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <summary ref={summaryRef}>
         <strong>{protocol}</strong>
         <span>
           {rows.length} positions{unpriced > 0 ? ` · ${unpriced} unpriced` : ''}
@@ -388,11 +433,80 @@ function ProtocolGroup({ protocol, rows, vaults }: { protocol: string; rows: Exp
   )
 }
 
-function ExposureBreakdowns({ positions }: { positions: ExposurePosition[] }) {
+type BreakdownRow = { id: string; label: string; usd: number }
+
+function ExposureBar({ label, rows, decimals }: { label: string; rows: BreakdownRow[]; decimals: number }) {
+  const [expanded, setExpanded] = useState(false)
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const active = rows.find((row) => row.id === activeId)
+  const positive = rows.filter((row) => row.usd > 0)
+  const describe = (row: BreakdownRow) => `${row.label} · ${fmt(row.usd, decimals)}`
+  return (
+    <div>
+      <h2>
+        {positive.length > 0 ? (
+          <button
+            type="button"
+            className="exposure-key-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <strong>{label}</strong>
+          </button>
+        ) : (
+          label
+        )}
+      </h2>
+      {positive.length > 0 && (
+        <fieldset className="chain-distribution-bar" aria-label={label}>
+          {positive.map((row, index) => (
+            <button
+              key={row.id}
+              type="button"
+              className="chain-distribution-segment"
+              style={{ flexGrow: row.usd, background: CHART_COLORS[index % CHART_COLORS.length] }}
+              aria-label={describe(row)}
+              onPointerEnter={() => setActiveId(row.id)}
+              onPointerLeave={() => setActiveId(null)}
+              onFocus={() => setActiveId(row.id)}
+              onBlur={() => setActiveId(null)}
+              onClick={() => setActiveId(row.id)}
+            />
+          ))}
+        </fieldset>
+      )}
+      {positive.length > 0 && <p className="exposure-bar-value">{active && describe(active)}</p>}
+      {expanded && positive.length > 0 && (
+        <dl className="exposure-legend">
+          {positive.map((row, index) => (
+            <div key={row.id}>
+              <dt>
+                <span aria-hidden="true" style={{ background: CHART_COLORS[index % CHART_COLORS.length] }} />
+                {row.label}
+              </dt>
+              <dd>{fmt(row.usd, decimals)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {rows
+        .filter((row) => row.usd <= 0)
+        .map((row) => (
+          <p key={row.id}>{describe(row)}</p>
+        ))}
+    </div>
+  )
+}
+
+function ExposureBreakdowns({ positions, tvl }: { positions: ExposurePosition[]; tvl: TvlSummary | null }) {
   const valued = scopedExposure(positions, 'products').filter((row) => row.usd !== null)
-  const chains = [...groupBy(valued, (row) => row.chainId)]
-    .map(([id, rows]) => ({ id, label: chainName(id), usd: exposureTotal(rows) ?? 0 }))
-    .sort((a, b) => b.usd - a.usd)
+  const chains = tvl?.tvlByChain
+    ? buildAdjustedChainTvl(tvl, 'all').map(({ chain, tvl: usd }) => ({
+        id: chain,
+        label: CHAIN_NAMES[Number(chain)] || CHAIN_SHORT[Number(chain)] || chain,
+        usd
+      }))
+    : []
   const assets = [...groupBy(valued, assetKey)]
     .map(([id, rows]) => ({
       id,
@@ -405,24 +519,14 @@ function ExposureBreakdowns({ positions }: { positions: ExposurePosition[] }) {
     topAssets.push({ id: 'other', label: 'Other assets', usd: assets.slice(10).reduce((sum, row) => sum + row.usd, 0) })
   }
   const groups = [
-    { label: 'Product exposure by chain', rows: chains },
-    { label: 'Product exposure by asset', rows: topAssets }
-  ]
-  if (!valued.length) return null
+    { label: 'TVL by chain', rows: chains, decimals: 1 },
+    { label: 'Product exposure by asset', rows: topAssets, decimals: 2 }
+  ].filter(({ rows }) => rows.length)
+  if (!groups.length) return null
   return (
     <div className="card exposure-breakdown">
       {groups.map((group) => (
-        <section key={group.label} aria-label={group.label}>
-          <h2>{group.label}</h2>
-          <dl>
-            {group.rows.map((row) => (
-              <div key={row.id}>
-                <dt>{row.label}</dt>
-                <dd>{fmt(row.usd, 2)}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <ExposureBar key={group.label} {...group} />
       ))}
     </div>
   )
@@ -703,6 +807,9 @@ async function fetchExposure(signal: AbortSignal) {
 }
 
 export function ExposurePanel() {
+  const sectionRef = useStatsHeaderOffset()
+  const powergloveTvl = useFetch<LegacyTvlSummary>('/api/tvl')
+  const tvl = powergloveTvl.data ? normalizeTvlSummary(powergloveTvl.data) : null
   const query = useQuery({
     queryKey: ['yearn-exposure-snapshot'],
     queryFn: ({ signal }) => fetchExposure(signal),
@@ -711,31 +818,36 @@ export function ExposurePanel() {
   })
   const snapshot = query.data
   const holdings = snapshot ? availableTreasury(snapshot) : []
-  const fresh = snapshot && snapshot.day >= readySnapshotDay(new Date())
   const reported = snapshot?.reportedTvl
   const reportedUrl = safeSourceLink(reported?.url)
   return (
-    <section className="pg-stats">
+    <section ref={sectionRef} className="pg-stats">
       <div className="stats-page-panel exposure-panel">
-        <nav aria-label="Stats sections" className="stats-page-navigation">
-          <div className="exposure-links">
-            <Link to="/stats" search={{}} className="page-btn">
-              Back to Stats
-            </Link>
-            <Link to="/stats/analysis" className="page-btn">
-              Other Analysis
-            </Link>
-          </div>
-        </nav>
-        <header className="exposure-heading">
-          <h1>Exposure</h1>
-          {snapshot && (
-            <p>
-              Snapshot {snapshot.day} · published {asOf(snapshot.publishedAt)} ·{' '}
-              {fresh ? 'Daily publication' : 'Awaiting a newer snapshot'}
-            </p>
-          )}
+        <header className="card exposure-heading">
+          <h1>Exposure Dashboard</h1>
+          <article className="metric" aria-label="Last snapshot date">
+            <span>Last snapshot date</span>
+            <strong>{snapshot ? <time dateTime={snapshot.day}>{snapshot.day}</time> : '—'}</strong>
+          </article>
+          <article className="metric" aria-label="Powerglove total TVL" aria-busy={powergloveTvl.loading}>
+            <span>Total TVL · Powerglove</span>
+            <strong>{fmt(tvl?.totalTvl)}</strong>
+            {powergloveTvl.loading && <small>Loading TVL…</small>}
+            {powergloveTvl.error && (
+              <small>
+                TVL unavailable.{' '}
+                <button type="button" className="underline" onClick={powergloveTvl.retry}>
+                  Retry TVL
+                </button>
+              </small>
+            )}
+          </article>
+          <article className="metric" aria-label="Available treasury">
+            <span>Available treasury</span>
+            <strong>{fmt(exposureTotal(holdings), 2)}</strong>
+          </article>
         </header>
+        <ExposureBreakdowns positions={snapshot?.positions ?? []} tvl={tvl} />
         {query.isPending && (
           <p role="status" className="card">
             Loading exposure snapshot…
@@ -751,11 +863,6 @@ export function ExposurePanel() {
         )}
         {snapshot && (
           <>
-            <ExposureBreakdowns positions={snapshot.positions} />
-            <p className="exposure-coverage-note">
-              <strong>Partial exposure coverage.</strong> Protocol, market, and asset amounts come from the dated
-              exposure snapshot. Follow the source links and evidence labels to check individual positions.
-            </p>
             <ProtocolExposure snapshot={snapshot} />
             <TreasuryHoldings snapshot={snapshot} rows={holdings} />
             <UnderlyingMarkets snapshot={snapshot} />
