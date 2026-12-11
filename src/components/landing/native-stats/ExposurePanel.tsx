@@ -10,9 +10,11 @@ import {
   groupBy,
   marketKey,
   readExposureSnapshot,
+  readySnapshotDay,
   safeSourceLink,
   scopedExposure,
-  type UnderlyingAllocation
+  type UnderlyingAllocation,
+  type UnderlyingMarket
 } from '@/lib/exposure-snapshot'
 import { CHAIN_NAMES, CHAIN_SHORT, CHART_COLORS, fmt, pct, powergloveVaultPath, shortAddr, useFetch } from './hooks'
 import { buildAdjustedChainTvl, type LegacyTvlSummary, normalizeTvlSummary } from './tvl-summary'
@@ -48,6 +50,13 @@ const dateFormat = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'UTC'
 })
 const quantity = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 })
+const usdCurrency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+
+function treasuryUsd(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 100
+    ? usdCurrency.format(value)
+    : fmt(value, 2)
+}
 
 function asOf(value?: string | number | null) {
   if (value == null) return 'Date unavailable'
@@ -532,70 +541,340 @@ function ExposureBreakdowns({ positions, tvl }: { positions: ExposurePosition[];
   )
 }
 
-function TreasuryHoldings({ snapshot, rows }: { snapshot: ExposureSnapshot; rows: ExposurePosition[] }) {
-  const inventory = snapshot.treasuryReconciliation
-  const grouped = [...groupBy(rows, assetKey)].sort(([, a], [, b]) => (exposureTotal(b) ?? 0) - (exposureTotal(a) ?? 0))
+function traceNames(value?: string[]) {
+  return Array.isArray(value) ? value.filter((name) => typeof name === 'string' && name.trim()) : []
+}
+
+function TreasuryAllocations({
+  allocations,
+  chainId,
+  vaults,
+  depth = 0
+}: {
+  allocations: UnderlyingAllocation[]
+  chainId: number
+  vaults: VaultLinks
+  depth?: number
+}) {
+  if (depth >= 6 || !Array.isArray(allocations) || !allocations.length) return null
+  return (
+    <ul className="exposure-allocations">
+      {allocations.map((allocation) => {
+        const chain = allocation.chainId ?? chainId
+        return (
+          <li key={`${chain}:${allocation.address ?? allocation.name}:${allocation.kind ?? ''}`}>
+            <LabelLink label={allocation.name} link={targetLink(chain, allocation.address, vaults)} />
+            {allocation.kind && <small>{allocation.kind}</small>}
+            {allocation.underlyingAsset && (
+              <small>
+                Underlying token{' '}
+                <LabelLink
+                  label={shortAddr(allocation.underlyingAsset)}
+                  link={targetLink(chain, allocation.underlyingAsset, undefined)}
+                />
+              </small>
+            )}
+            {allocation.children?.length ? (
+              <TreasuryAllocations
+                allocations={allocation.children}
+                chainId={chain}
+                vaults={vaults}
+                depth={depth + 1}
+              />
+            ) : null}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function TreasuryPositionTrace({
+  row,
+  market,
+  vaults
+}: {
+  row: ExposurePosition
+  market?: UnderlyingMarket
+  vaults: VaultLinks
+}) {
+  const path = traceNames(row.path)
+  const dependencies = [...new Set(traceNames(row.dependencies))]
+  const allocations = market?.status === 'allocated' && Array.isArray(market.allocations) ? market.allocations : []
+  const route = market?.status !== 'unresolved' && Array.isArray(market?.route) ? market.route : []
+  const risk = market?.status === 'unresolved' ? undefined : market?.risk
+  const collateral = risk?.collateral?.symbol || risk?.collateral?.address || row.collateral
+  const oracle = risk?.oracle || row.oracle
+  const loanAsset = risk?.loanAsset
+  const reference = safeSourceLink(row.operationalReference?.url)
+  const sources = [...new Set([...traceNames(row.verification?.sources), ...traceNames(market?.sources)])]
+  let traceStatus = 'Underlying dependencies not traced'
+  if (dependencies.length || collateral || oracle)
+    traceStatus = 'Dependencies identified · underlying assets unresolved'
+  if (route.length) traceStatus = 'Route identified · further look-through unavailable'
+  if (allocations.length) traceStatus = 'Underlying allocations identified'
+  if (row.verification?.status === 'unreconciled') traceStatus = 'Backing unresolved'
+  if (row.quality === 'unavailable') traceStatus = 'Source failure details'
+  return (
+    <details className="exposure-treasury-trace">
+      <summary>{traceStatus}</summary>
+      {path.length > 0 && <small>Snapshot path · {path.join(' → ')}</small>}
+      {allocations.length > 0 && (
+        <TreasuryAllocations allocations={allocations} chainId={row.chainId} vaults={vaults} />
+      )}
+      {route.length > 0 && (
+        <>
+          <small>Market route</small>
+          <ol className="exposure-allocations">
+            {route.map((step) => (
+              <li key={`${step.chainId ?? row.chainId}:${step.address ?? step.name}:${step.name}`}>
+                <LabelLink
+                  label={step.name}
+                  link={targetLink(step.chainId ?? row.chainId, step.address, vaults, market?.protocol)}
+                />
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {dependencies.length > 0 && <small>Reported dependencies · {dependencies.join(', ')}</small>}
+      {loanAsset && (
+        <small>
+          Market loan asset{' '}
+          <LabelLink
+            label={loanAsset.symbol || loanAsset.address || 'Asset'}
+            link={targetLink(row.chainId, loanAsset.address, undefined)}
+          />
+        </small>
+      )}
+      {collateral && (
+        <small>
+          Market collateral{' '}
+          <LabelLink label={collateral} link={targetLink(row.chainId, risk?.collateral?.address, undefined)} />
+        </small>
+      )}
+      {oracle && (
+        <small>
+          Oracle <LabelLink label={shortAddr(oracle)} link={targetLink(row.chainId, oracle, undefined)} />
+        </small>
+      )}
+      {risk?.note && <small>{risk.note}</small>}
+      {(row.verification?.note || row.reason) && <small>{row.verification?.note || row.reason}</small>}
+      {reference && (
+        <small>
+          <LabelLink label="Operational reference" link={{ href: reference, title: 'Open operational reference' }} />
+        </small>
+      )}
+      {sources.map((source) => {
+        const href = safeSourceLink(source)
+        return href ? (
+          <small key={href}>
+            <LabelLink label={new URL(href).hostname} link={{ href, title: 'Open evidence source' }} />
+          </small>
+        ) : null
+      })}
+    </details>
+  )
+}
+
+const treasuryAddressKey = (chainId: number, address: string) => `${chainId}:${address.toLowerCase()}`
+
+function treasuryCoverageCounts(rows: ExposurePosition[]) {
+  return {
+    unpriced: rows.filter((row) => row.usd === null && row.quality !== 'unavailable').length,
+    unavailable: rows.filter((row) => row.quality === 'unavailable').length
+  }
+}
+
+function TreasuryWallet({
+  name,
+  rows,
+  markets,
+  snapshot
+}: {
+  name: string
+  rows: ExposurePosition[]
+  markets: Map<string, UnderlyingMarket>
+  snapshot: ExposureSnapshot
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [first] = rows
+  const chainId = first.rootChainId ?? first.chainId
+  const sorted = expanded ? [...rows].sort((a, b) => (b.usd ?? -Infinity) - (a.usd ?? -Infinity)) : []
+  const { unpriced, unavailable } = treasuryCoverageCounts(rows)
+  return (
+    <details className="exposure-disclosure" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>
+        <strong>
+          {name} · {chainName(chainId)} · {shortAddr(first.rootAddress)}
+        </strong>
+        <span>
+          {rows.length - unavailable} {rows.length - unavailable === 1 ? 'position' : 'positions'}
+          {unpriced > 0 && ` · ${unpriced} unpriced`}
+          {unavailable > 0 && ' · Source unavailable'}
+        </span>
+        <strong>{treasuryUsd(exposureTotal(rows))}</strong>
+      </summary>
+      {expanded && (
+        <>
+          <p className="exposure-muted">
+            Net priced positions ·{' '}
+            <LabelLink label="Wallet on explorer" link={targetLink(chainId, first.rootAddress, undefined)} />
+          </p>
+          <div className="exposure-table-wrap">
+            <table className="exposure-table exposure-treasury-table">
+              <thead>
+                <tr>
+                  <th>Position</th>
+                  <th>Asset and units</th>
+                  <th>USD</th>
+                  <th>Underlying and dependencies</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map((row) => {
+                  const market = row.marketId ? markets.get(treasuryAddressKey(row.chainId, row.marketId)) : undefined
+                  const protocol = row.protocol.replace(/ · debt$/, '')
+                  const debt = row.side === 'debt'
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <LabelLink
+                          label={row.market}
+                          link={targetLink(
+                            row.chainId,
+                            row.marketId ?? row.verification?.targetAddress ?? undefined,
+                            snapshot.vaultLinks,
+                            protocol
+                          )}
+                        />
+                        <small>
+                          {protocol} · {row.positionType ?? 'Position'}
+                          {debt && ' · Liability'}
+                        </small>
+                        <small>
+                          {evidence[row.quality] ?? row.quality}
+                          {row.internal && ' · Inside a Yearn product'}
+                        </small>
+                        {row.source && (
+                          <small>
+                            {row.source === snapshot.treasuryReconciliation?.source
+                              ? 'Yearn treasury inventory'
+                              : row.source}
+                          </small>
+                        )}
+                      </td>
+                      <td>
+                        <LabelLink
+                          label={row.asset}
+                          link={targetLink(row.assetChainId ?? row.chainId, row.assetAddress ?? undefined, undefined)}
+                        />
+                        <small>
+                          {typeof row.amount === 'number' ? quantity.format(row.amount) : 'Units unavailable'}
+                        </small>
+                        {row.amountBasis && <small>{row.amountBasis}</small>}
+                      </td>
+                      <td>
+                        {row.usd === null ? (
+                          <strong>{row.quality === 'unavailable' ? 'Source unavailable' : 'Unpriced'}</strong>
+                        ) : (
+                          treasuryUsd(debt ? -row.usd : row.usd)
+                        )}
+                        {row.valuationAt && <small>{asOf(row.valuationAt)}</small>}
+                      </td>
+                      <td>
+                        <TreasuryPositionTrace row={row} market={market} vaults={snapshot.vaultLinks} />
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </details>
+  )
+}
+
+function TreasuryHoldings({ snapshot }: { snapshot: ExposureSnapshot }) {
+  const [search, setSearch] = useState('')
+  const term = search.trim().toLowerCase()
+  const rows = useMemo(() => snapshot.positions.filter((row) => row.scope === 'treasury'), [snapshot.positions])
+  const names = new Map(
+    (snapshot.treasuryWallets ?? []).map((wallet) => [treasuryAddressKey(wallet.chainId, wallet.address), wallet.name])
+  )
+  const markets = new Map(
+    (snapshot.lookthrough?.parents ?? []).map((market) => [treasuryAddressKey(market.chainId, market.address), market])
+  )
+  const filtered = rows.filter((row) => {
+    const wallet = names.get(treasuryAddressKey(row.rootChainId ?? row.chainId, row.rootAddress))
+    return [wallet, row.root, row.rootAddress, row.asset, row.protocol, row.market, row.marketId, row.positionType]
+      .join(' ')
+      .toLowerCase()
+      .includes(term)
+  })
+  const wallets = [
+    ...groupBy(filtered, (row) => treasuryAddressKey(row.rootChainId ?? row.chainId, row.rootAddress))
+  ].sort(([, a], [, b]) => Math.abs(exposureTotal(b) ?? 0) - Math.abs(exposureTotal(a) ?? 0))
+  const balances = availableTreasury(snapshot)
+  const { unpriced, unavailable } = treasuryCoverageCounts(rows)
+  const coverage = snapshot.coverage?.find((entry) => entry.name === 'Treasury')
   return (
     <section className="card" aria-labelledby="exposure-treasury-heading">
-      <h2 id="exposure-treasury-heading">Treasury</h2>
+      <h2 id="exposure-treasury-heading">Treasury exposure</h2>
+      <dl className="exposure-treasury-totals">
+        <div>
+          <dt>Priced assets</dt>
+          <dd>{treasuryUsd(snapshot.treasuryGrossAssets)}</dd>
+        </div>
+        <div>
+          <dt>Priced liabilities</dt>
+          <dd>{treasuryUsd(snapshot.treasuryDebt)}</dd>
+        </div>
+        <div>
+          <dt>Net priced positions</dt>
+          <dd>{treasuryUsd(snapshot.treasuryTotal)}</dd>
+        </div>
+      </dl>
       <p className="exposure-treasury-summary">
-        <span>Available operating balances</span>
-        <strong>{fmt(exposureTotal(rows), 2)}</strong>
+        <span>Available cash</span>
+        <strong>{treasuryUsd(exposureTotal(balances))}</strong>
+        <small className="exposure-muted">
+          Priced operating wallet balances from Yearn’s treasury inventory
+          {snapshot.treasuryReconciliation?.asOf && ` · ${asOf(snapshot.treasuryReconciliation.asOf)}`}
+        </small>
       </p>
       <p className="exposure-muted">
-        USD estimate for priced operating wallet balances marked available in Yearn’s treasury inventory.
-        {inventory?.asOf && ` Observed ${asOf(inventory.asOf)}.`}
+        {(coverage?.status === 'partial' || unavailable > 0) && <strong>Partial treasury coverage. </strong>}
+        {rows.length - unavailable} treasury positions · {unpriced} unpriced
+        {unavailable > 0 && ` · ${unavailable} wallet-chain ${unavailable === 1 ? 'source' : 'sources'} unavailable`} ·{' '}
+        {coverage?.detail ?? 'Position and dependency coverage varies by source.'}
       </p>
-      {grouped.length ? (
-        <div className="exposure-table-wrap">
-          <table className="exposure-table">
-            <thead>
-              <tr>
-                <th>Asset</th>
-                <th>Chain</th>
-                <th>Units</th>
-                <th>USD estimate</th>
-                <th>Wallets</th>
-              </tr>
-            </thead>
-            <tbody>
-              {grouped.map(([key, holdings]) => {
-                const holding = holdings[0]
-                const amounts = holdings.map((row) => row.amount)
-                const units = amounts.every((amount): amount is number => typeof amount === 'number')
-                  ? quantity.format(amounts.reduce((sum, amount) => sum + amount, 0))
-                  : '—'
-                const sources = groupBy(holdings, (row) => row.rootAddress.toLowerCase())
-                return (
-                  <tr key={key}>
-                    <td>{holding.asset}</td>
-                    <td>{chainName(holding.chainId)}</td>
-                    <td>{units}</td>
-                    <td>
-                      {fmt(exposureTotal(holdings), 2)}
-                      {holdings.some((row) => row.usd === null) && <small>Partial pricing</small>}
-                    </td>
-                    <td>
-                      {[...sources].map(([address]) => (
-                        <small key={address}>
-                          <LabelLink
-                            label={shortAddr(address)}
-                            link={targetLink(holding.chainId, address, undefined)}
-                          />
-                        </small>
-                      ))}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
+      <div className="exposure-controls">
+        <label>
+          Search treasury
+          <input
+            className="search-input"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Wallet, asset or market"
+          />
+        </label>
+      </div>
+      {wallets.length ? (
+        wallets.map(([key, positions]) => (
+          <TreasuryWallet
+            key={key}
+            name={names.get(key) ?? 'Treasury wallet'}
+            rows={positions}
+            markets={markets}
+            snapshot={snapshot}
+          />
+        ))
       ) : (
         <p>
-          {inventory?.ok
-            ? 'No available operating balances in this snapshot.'
-            : 'Treasury inventory unavailable in this snapshot.'}
+          {rows.length ? 'No matching treasury positions.' : 'Treasury positions are unavailable in this snapshot.'}
         </p>
       )}
     </section>
@@ -817,7 +1096,6 @@ export function ExposurePanel() {
     retry: 1
   })
   const snapshot = query.data
-  const holdings = snapshot ? availableTreasury(snapshot) : []
   const reported = snapshot?.reportedTvl
   const reportedUrl = safeSourceLink(reported?.url)
   return (
@@ -828,6 +1106,7 @@ export function ExposurePanel() {
           <article className="metric" aria-label="Last snapshot date">
             <span>Last snapshot date</span>
             <strong>{snapshot ? <time dateTime={snapshot.day}>{snapshot.day}</time> : '—'}</strong>
+            {snapshot && snapshot.day < readySnapshotDay(new Date()) && <small>Awaiting a newer snapshot</small>}
           </article>
           <article className="metric" aria-label="Powerglove total TVL" aria-busy={powergloveTvl.loading}>
             <span>Total TVL · Powerglove</span>
@@ -841,10 +1120,6 @@ export function ExposurePanel() {
                 </button>
               </small>
             )}
-          </article>
-          <article className="metric" aria-label="Available treasury">
-            <span>Available treasury</span>
-            <strong>{fmt(exposureTotal(holdings), 2)}</strong>
           </article>
         </header>
         <ExposureBreakdowns positions={snapshot?.positions ?? []} tvl={tvl} />
@@ -864,7 +1139,7 @@ export function ExposurePanel() {
         {snapshot && (
           <>
             <ProtocolExposure snapshot={snapshot} />
-            <TreasuryHoldings snapshot={snapshot} rows={holdings} />
+            <TreasuryHoldings snapshot={snapshot} />
             <UnderlyingMarkets snapshot={snapshot} />
             <DailyChanges snapshot={snapshot} />
             <section className="card" aria-labelledby="exposure-sources-heading">

@@ -23,12 +23,22 @@ export interface ExposurePosition {
   valuationAt?: string | null
   balanceAt?: string | null
   priceSource?: string | null
+  amountBasis?: string | null
+  path?: string[]
+  dependencies?: string[]
+  collateral?: string
+  oracle?: string
+  reason?: string
+  verification?: { status?: string; note?: string; sources?: string[]; targetAddress?: string | null }
+  operationalReference?: { label?: string; url?: string }
 }
 
 interface MarketRisk {
   type?: string
   note?: string
   collateral?: { symbol?: string; address?: string }
+  loanAsset?: { symbol?: string; address?: string }
+  oracle?: string
   lltv?: number
   utilization?: number
   supplyAssetsUsd?: number
@@ -42,11 +52,12 @@ export interface UnderlyingAllocation {
   chainId?: number
   usd: number
   kind?: string
+  underlyingAsset?: string | null
   risk?: MarketRisk
   children?: UnderlyingAllocation[]
 }
 
-interface UnderlyingMarket {
+export interface UnderlyingMarket {
   id: string
   protocol: string
   market: string
@@ -73,6 +84,10 @@ export interface ExposureSnapshot {
   vaultLinks?: Record<string, 'yearn' | 'morpho'>
   reportedTvl?: { ok: boolean; usd: number | null; asOf?: string; url?: string; scope?: string }
   treasuryReconciliation?: { ok: boolean; source: string; asOf?: string }
+  treasuryWallets?: { chainId: number; address: string; name: string; ok: boolean }[]
+  treasuryGrossAssets?: number | null
+  treasuryDebt?: number | null
+  treasuryTotal?: number | null
   lookthrough?: {
     thresholdUsd: number
     eligibleUsd: number
