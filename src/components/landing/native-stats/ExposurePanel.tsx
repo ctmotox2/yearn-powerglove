@@ -1,5 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
+import { Search, SlidersHorizontal } from 'lucide-react'
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { VaultReportNavigation } from '@/components/vault-page/VaultReportNavigation'
 import { CHAIN_ID_TO_BLOCK_EXPLORER, CHAIN_ID_TO_NAME, type ChainId } from '@/constants/chains'
 import {
   assetKey,
@@ -17,6 +19,7 @@ import {
   type UnderlyingMarket
 } from '@/lib/exposure-snapshot'
 import { CHAIN_NAMES, CHAIN_SHORT, CHART_COLORS, fmt, pct, powergloveVaultPath, shortAddr, useFetch } from './hooks'
+import { StatsFilterDrawer } from './StatsFilterDrawer'
 import { buildAdjustedChainTvl, type LegacyTvlSummary, normalizeTvlSummary } from './tvl-summary'
 import type { TvlSummary } from './types'
 import { useStatsHeaderOffset } from './useStatsHeaderOffset'
@@ -192,7 +195,7 @@ function SourceVaults({ positions, vaults }: { positions: ExposurePosition[]; va
       {sources.filter((source) => !source.small).map(renderSource)}
       {smallSources.length > 0 && (
         <details className="exposure-more-vaults">
-          <summary>More vaults ({smallSources.length})</summary>
+          <summary>Low Value Vaults ({smallSources.length})</summary>
           {smallSources.map(renderSource)}
         </details>
       )}
@@ -252,22 +255,30 @@ function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLink
                 const row = positions[0]
                 return (
                   <tr key={id}>
-                    <td>
+                    <td className="market-name">
                       <LabelLink
                         label={row.market}
                         link={targetLink(row.chainId, row.marketId, vaults, row.protocol)}
                       />
                       <small>{chainName(row.chainId)}</small>
                     </td>
-                    <td>{row.asset}</td>
-                    <td>
+                    <td className="market-asset">
+                      <span className="md:hidden">Asset · </span>
+                      {row.asset}
+                    </td>
+                    <td className="market-value">
+                      <span className="md:hidden">Net USD</span>
                       {fmt(usd, 2)}
                       {unpriced > 0 && <small>{unpriced} unpriced</small>}
                     </td>
-                    <td>
-                      <SourceVaults positions={positions} vaults={vaults} />
+                    <td className="market-sources">
+                      <details className="exposure-more-vaults">
+                        <summary>Source vaults / wallets</summary>
+                        <SourceVaults positions={positions} vaults={vaults} />
+                      </details>
                     </td>
-                    <td>
+                    <td className="market-evidence">
+                      <span className="md:hidden">Evidence · </span>
                       {[...new Set(positions.map((position) => evidence[position.quality] ?? position.quality))].join(
                         ', '
                       )}
@@ -299,6 +310,8 @@ function Markets({ rows, vaults }: { rows: ExposurePosition[]; vaults: VaultLink
 function ProtocolExposure({ snapshot }: { snapshot: ExposureSnapshot }) {
   const [scope, setScope] = useState<'products' | 'combined'>('products')
   const [search, setSearch] = useState('')
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const mobileSearchRef = useRef<HTMLInputElement>(null)
   const [chain, setChain] = useState('')
   const [asset, setAsset] = useState('')
   const scoped = useMemo(() => scopedExposure(snapshot.positions, scope), [snapshot.positions, scope])
@@ -320,77 +333,126 @@ function ProtocolExposure({ snapshot }: { snapshot: ExposureSnapshot }) {
     ([, a], [, b]) => Math.abs(exposureTotal(b) ?? 0) - Math.abs(exposureTotal(a) ?? 0)
   )
   const { visible, toggle } = useExposureCutoff(protocols, ([, positions]) => positions)
+  const filters = (
+    <>
+      <label>
+        Scope
+        <select
+          className="filter-select"
+          aria-label="Scope"
+          value={scope}
+          onChange={(event) => {
+            setScope(event.target.value === 'combined' ? 'combined' : 'products')
+            setChain('')
+            setAsset('')
+          }}
+        >
+          <option value="products">Products</option>
+          <option value="combined">Products + treasury</option>
+        </select>
+      </label>
+      <label>
+        Chain
+        <select
+          className="filter-select"
+          aria-label="Chain"
+          value={chain}
+          onChange={(event) => setChain(event.target.value)}
+        >
+          <option value="">All chains</option>
+          {chains.map((id) => (
+            <option value={id} key={id}>
+              {chainName(id)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Asset
+        <select
+          className="filter-select"
+          aria-label="Asset"
+          value={asset}
+          onChange={(event) => setAsset(event.target.value)}
+        >
+          <option value="">All assets</option>
+          {assets.map(([id, label]) => (
+            <option value={id} key={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  )
+  const searchField = (
+    <label>
+      Search
+      <input
+        className="search-input"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        placeholder="Protocol, vault or address"
+      />
+    </label>
+  )
+  const exportButton = (
+    <button
+      type="button"
+      className="page-btn"
+      disabled={!rows.length}
+      onClick={() => exportPositions(rows, snapshot.day)}
+    >
+      Export CSV
+    </button>
+  )
   return (
-    <section className="card" aria-labelledby="exposure-protocol-heading">
-      <h2 id="exposure-protocol-heading">Protocol exposure</h2>
+    <section id="exposure-protocol" className="card" aria-labelledby="exposure-protocol-heading">
+      <h2 id="exposure-protocol-heading">Protocol Exposure</h2>
       <div className="exposure-controls">
-        <label>
-          Scope
-          <select
-            className="filter-select"
-            aria-label="Scope"
-            value={scope}
-            onChange={(event) => {
-              setScope(event.target.value === 'combined' ? 'combined' : 'products')
-              setChain('')
-              setAsset('')
-            }}
-          >
-            <option value="products">Products</option>
-            <option value="combined">Products + treasury</option>
-          </select>
-        </label>
-        <label>
-          Chain
-          <select
-            className="filter-select"
-            aria-label="Chain"
-            value={chain}
-            onChange={(event) => setChain(event.target.value)}
-          >
-            <option value="">All chains</option>
-            {chains.map((id) => (
-              <option value={id} key={id}>
-                {chainName(id)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Asset
-          <select
-            className="filter-select"
-            aria-label="Asset"
-            value={asset}
-            onChange={(event) => setAsset(event.target.value)}
-          >
-            <option value="">All assets</option>
-            {assets.map(([id, label]) => (
-              <option value={id} key={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Search
-          <input
-            className="search-input"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Protocol, vault or address"
-          />
-        </label>
+        {filters}
+        <div className="exposure-search-actions">
+          {searchField}
+          {exportButton}
+        </div>
+      </div>
+      <div className="exposure-mobile-controls">
+        <StatsFilterDrawer
+          title="Filters"
+          trigger={
+            <button type="button" className="page-btn">
+              <SlidersHorizontal size={14} aria-hidden /> Filters
+            </button>
+          }
+        >
+          <div className="exposure-drawer-fields">{filters}</div>
+        </StatsFilterDrawer>
         <button
           type="button"
           className="page-btn"
-          disabled={!rows.length}
-          onClick={() => exportPositions(rows, snapshot.day)}
+          aria-expanded={mobileSearchOpen}
+          aria-controls="exposure-mobile-search"
+          onClick={() => {
+            setMobileSearchOpen(!mobileSearchOpen)
+            if (!mobileSearchOpen) requestAnimationFrame(() => mobileSearchRef.current?.focus())
+          }}
         >
-          Export CSV
+          <Search size={14} aria-hidden /> Search
         </button>
+        {exportButton}
+        <input
+          hidden={!mobileSearchOpen}
+          id="exposure-mobile-search"
+          ref={mobileSearchRef}
+          className="search-input col-span-full w-full"
+          type="search"
+          aria-label="Search protocol exposure"
+          placeholder="Protocol, vault or address"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+        />
       </div>
-      <p className="exposure-muted">
+      <p className="exposure-muted hidden md:block">
         {protocols.length} protocol groups · {rows.length} positions · {fmt(exposureTotal(rows), 2)} priced net exposure
       </p>
       {scope === 'combined' && (
@@ -445,27 +507,14 @@ function ProtocolGroup({ protocol, rows, vaults }: { protocol: string; rows: Exp
 type BreakdownRow = { id: string; label: string; usd: number }
 
 function ExposureBar({ label, rows, decimals }: { label: string; rows: BreakdownRow[]; decimals: number }) {
-  const [expanded, setExpanded] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(null)
-  const active = rows.find((row) => row.id === activeId)
   const positive = rows.filter((row) => row.usd > 0)
   const describe = (row: BreakdownRow) => `${row.label} · ${fmt(row.usd, decimals)}`
   return (
     <div>
-      <h2>
-        {positive.length > 0 ? (
-          <button
-            type="button"
-            className="exposure-key-toggle"
-            aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
-          >
-            <strong>{label}</strong>
-          </button>
-        ) : (
-          label
-        )}
-      </h2>
+      <h3>
+        <strong>{label}</strong>
+      </h3>
       {positive.length > 0 && (
         <fieldset className="chain-distribution-bar" aria-label={label}>
           {positive.map((row, index) => (
@@ -484,11 +533,10 @@ function ExposureBar({ label, rows, decimals }: { label: string; rows: Breakdown
           ))}
         </fieldset>
       )}
-      {positive.length > 0 && <p className="exposure-bar-value">{active && describe(active)}</p>}
-      {expanded && positive.length > 0 && (
+      {positive.length > 0 && (
         <dl className="exposure-legend">
           {positive.map((row, index) => (
-            <div key={row.id}>
+            <div key={row.id} className={row.id === activeId ? 'is-active' : undefined}>
               <dt>
                 <span aria-hidden="true" style={{ background: CHART_COLORS[index % CHART_COLORS.length] }} />
                 {row.label}
@@ -528,16 +576,17 @@ function ExposureBreakdowns({ positions, tvl }: { positions: ExposurePosition[];
     topAssets.push({ id: 'other', label: 'Other assets', usd: assets.slice(10).reduce((sum, row) => sum + row.usd, 0) })
   }
   const groups = [
-    { label: 'TVL by chain', rows: chains, decimals: 1 },
-    { label: 'Product exposure by asset', rows: topAssets, decimals: 2 }
+    { label: 'Exposure by Chain', rows: chains, decimals: 1 },
+    { label: 'Exposure by Asset', rows: topAssets, decimals: 2 }
   ].filter(({ rows }) => rows.length)
-  if (!groups.length) return null
   return (
-    <div className="card exposure-breakdown">
+    <section id="exposure-charts" className="card exposure-breakdown" aria-labelledby="exposure-charts-heading">
+      <h2 id="exposure-charts-heading">Chain and Asset Exposure</h2>
+      {!groups.length && <p>Exposure charts unavailable.</p>}
       {groups.map((group) => (
         <ExposureBar key={group.label} {...group} />
       ))}
-    </div>
+    </section>
   )
 }
 
@@ -821,7 +870,7 @@ function TreasuryHoldings({ snapshot }: { snapshot: ExposureSnapshot }) {
   const { unpriced, unavailable } = treasuryCoverageCounts(rows)
   const coverage = snapshot.coverage?.find((entry) => entry.name === 'Treasury')
   return (
-    <section className="card" aria-labelledby="exposure-treasury-heading">
+    <section id="exposure-treasury" className="card" aria-labelledby="exposure-treasury-heading">
       <h2 id="exposure-treasury-heading">Treasury exposure</h2>
       <dl className="exposure-treasury-totals">
         <div>
@@ -940,18 +989,20 @@ function AllocationList({
 function UnderlyingMarkets({ snapshot }: { snapshot: ExposureSnapshot }) {
   const data = snapshot.lookthrough
   return (
-    <section className="card" aria-labelledby="exposure-underlying-heading">
-      <h2 id="exposure-underlying-heading">Underlying markets</h2>
+    <section id="exposure-underlying" className="card" aria-labelledby="exposure-underlying-heading">
+      <h2 id="exposure-underlying-heading">Underlying Markets</h2>
       {!data ? (
         <p>Look-through data unavailable for this snapshot.</p>
       ) : (
         <>
-          <p>
-            {fmt(data.thresholdUsd, 0)} threshold per market · {fmt(data.eligibleUsd, 2)} eligible Yearn principal.
+          <p className="exposure-underlying-summary">
+            <span>{fmt(data.thresholdUsd, 0)} threshold per market</span>
+            <span>{fmt(data.eligibleUsd, 2)} eligible Yearn principal</span>
           </p>
-          <p className="exposure-muted">
-            {fmt(data.allocatedUsd, 2)} allocated · {fmt(data.routeUsd, 2)} route or risk identified ·{' '}
-            {fmt(data.unresolvedUsd, 2)} unresolved
+          <p className="exposure-muted exposure-underlying-summary">
+            <span>{fmt(data.allocatedUsd, 2)} allocated</span>
+            <span>{fmt(data.routeUsd, 2)} route or risk identified</span>
+            <span>{fmt(data.unresolvedUsd, 2)} unresolved</span>
           </p>
           {data.parents.map((parent) => (
             <details className="exposure-disclosure" key={parent.id}>
@@ -1039,7 +1090,7 @@ function DailyChanges({ snapshot }: { snapshot: ExposureSnapshot }) {
   const changes = data?.changes ?? []
   const threshold = Math.round((data?.threshold ?? 0.05) * 100)
   return (
-    <section className="card" aria-labelledby="exposure-changes-heading">
+    <section id="exposure-changes" className="card" aria-labelledby="exposure-changes-heading">
       <h2 id="exposure-changes-heading">Daily market changes over {threshold}%</h2>
       {data?.compared ? (
         <p>{data.compared} comparable markets with fresh valuations.</p>
@@ -1064,9 +1115,17 @@ function DailyChanges({ snapshot }: { snapshot: ExposureSnapshot }) {
                   <td>
                     {change.protocol} · {change.market}
                   </td>
-                  <td>{fmt(change.previousUsd, 2)}</td>
-                  <td>{fmt(change.usd, 2)}</td>
-                  <td>{pct(change.change * 100)}</td>
+                  <td>
+                    <span className="md:hidden">Previous</span>
+                    {fmt(change.previousUsd, 2)}
+                  </td>
+                  <td>
+                    <span className="md:hidden">Latest</span>
+                    {fmt(change.usd, 2)}
+                  </td>
+                  <td className={change.change > 0 ? 'text-green' : change.change < 0 ? 'text-red' : undefined}>
+                    {pct(change.change * 100)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1085,6 +1144,15 @@ async function fetchExposure(signal: AbortSignal) {
   return snapshot
 }
 
+const exposureSections = [
+  { id: 'charts', label: 'Chain and Asset Exposure' },
+  { id: 'protocol', label: 'Protocol Exposure' },
+  { id: 'underlying', label: 'Underlying Markets' },
+  { id: 'treasury', label: 'Treasury exposure' },
+  { id: 'changes', label: 'Daily market changes over 5%' },
+  { id: 'sources', label: 'Coverage and sources' }
+]
+
 export function ExposurePanel() {
   const sectionRef = useStatsHeaderOffset()
   const powergloveTvl = useFetch<LegacyTvlSummary>('/api/tvl')
@@ -1096,6 +1164,22 @@ export function ExposurePanel() {
     retry: 1
   })
   const snapshot = query.data
+  const hasSnapshot = Boolean(snapshot)
+  useLayoutEffect(() => {
+    const panel = sectionRef.current
+    const heading = panel?.querySelector('.exposure-heading')
+    const nav = hasSnapshot ? panel?.querySelector('nav') : null
+    if (!panel || !heading) return
+    const measure = () => {
+      panel.style.setProperty('--exposure-heading-height', `${heading.getBoundingClientRect().height}px`)
+      panel.style.setProperty('--exposure-nav-height', `${nav?.getBoundingClientRect().height ?? 0}px`)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(heading)
+    if (nav) observer.observe(nav)
+    return () => observer.disconnect()
+  }, [sectionRef, hasSnapshot])
   const reported = snapshot?.reportedTvl
   const reportedUrl = safeSourceLink(reported?.url)
   return (
@@ -1103,13 +1187,13 @@ export function ExposurePanel() {
       <div className="stats-page-panel exposure-panel">
         <header className="card exposure-heading">
           <h1>Exposure Dashboard</h1>
-          <article className="metric" aria-label="Last snapshot date">
-            <span>Last snapshot date</span>
+          <article className="metric" aria-label="Last snapshot">
+            <span>Last snapshot</span>
             <strong>{snapshot ? <time dateTime={snapshot.day}>{snapshot.day}</time> : '—'}</strong>
             {snapshot && snapshot.day < readySnapshotDay(new Date()) && <small>Awaiting a newer snapshot</small>}
           </article>
-          <article className="metric" aria-label="Powerglove total TVL" aria-busy={powergloveTvl.loading}>
-            <span>Total TVL · Powerglove</span>
+          <article className="metric" aria-label="Total TVL" aria-busy={powergloveTvl.loading}>
+            <span>Total TVL</span>
             <strong>{fmt(tvl?.totalTvl)}</strong>
             {powergloveTvl.loading && <small>Loading TVL…</small>}
             {powergloveTvl.error && (
@@ -1122,6 +1206,16 @@ export function ExposurePanel() {
             )}
           </article>
         </header>
+        {snapshot && (
+          <VaultReportNavigation
+            ariaLabel="Exposure sections"
+            prefix="exposure"
+            mobileDropdown
+            sections={exposureSections}
+            scrollPastSection={false}
+            stickyTop="calc(var(--stats-header-height) + var(--exposure-heading-height))"
+          />
+        )}
         <ExposureBreakdowns positions={snapshot?.positions ?? []} tvl={tvl} />
         {query.isPending && (
           <p role="status" className="card">
@@ -1139,10 +1233,10 @@ export function ExposurePanel() {
         {snapshot && (
           <>
             <ProtocolExposure snapshot={snapshot} />
-            <TreasuryHoldings snapshot={snapshot} />
             <UnderlyingMarkets snapshot={snapshot} />
+            <TreasuryHoldings snapshot={snapshot} />
             <DailyChanges snapshot={snapshot} />
-            <section className="card" aria-labelledby="exposure-sources-heading">
+            <section id="exposure-sources" className="card" aria-labelledby="exposure-sources-heading">
               <h2 id="exposure-sources-heading">Coverage and sources</h2>
               {snapshot.methodology && <p>{snapshot.methodology}</p>}
               {reported?.ok && (

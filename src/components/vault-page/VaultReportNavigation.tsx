@@ -9,12 +9,22 @@ export type VaultReportSectionLink = {
 export const getVaultReportSectionId = (prefix: string, sectionId: string) => `${prefix}-${sectionId}`
 
 type VaultReportNavigationProps = {
+  scrollPastSection?: boolean
+  mobileDropdown?: boolean
+  stickyTop?: string
   ariaLabel: string
   prefix: string
   sections: readonly VaultReportSectionLink[]
 }
 
-export function VaultReportNavigation({ ariaLabel, prefix, sections }: VaultReportNavigationProps) {
+export function VaultReportNavigation({
+  ariaLabel,
+  prefix,
+  sections,
+  scrollPastSection = true,
+  mobileDropdown = false,
+  stickyTop = 'calc(var(--vault-header-height, 60px) + 3.5rem)'
+}: VaultReportNavigationProps) {
   const scrollFrame = useRef(0)
   const navigationRef = useRef<HTMLElement | null>(null)
   const [activeSection, setActiveSection] = useState(sections[0]?.id ?? '')
@@ -26,8 +36,10 @@ export function VaultReportNavigation({ ariaLabel, prefix, sections }: VaultRepo
 
       const navigation = navigationRef.current
       const stickyTop = navigation ? Number.parseFloat(window.getComputedStyle(navigation).top) || 0 : 0
-      const extraScroll = 2 * Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize)
-      const navigationOffset = stickyTop + (navigation?.offsetHeight ?? 0) - 1 - extraScroll
+      const sectionOffset = scrollPastSection
+        ? -(1 + 2 * Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize))
+        : Number.parseFloat(window.getComputedStyle(target).marginBottom) || 0
+      const navigationOffset = stickyTop + (navigation?.offsetHeight ?? 0) + sectionOffset
       const targetTop = target.getBoundingClientRect().top + window.scrollY - navigationOffset
 
       window.cancelAnimationFrame(scrollFrame.current)
@@ -47,7 +59,7 @@ export function VaultReportNavigation({ ariaLabel, prefix, sections }: VaultRepo
       }
       scrollFrame.current = window.requestAnimationFrame(animate)
     },
-    [prefix]
+    [prefix, scrollPastSection]
   )
 
   const scheduleSectionScroll = useCallback(
@@ -125,15 +137,40 @@ export function VaultReportNavigation({ ariaLabel, prefix, sections }: VaultRepo
     }
   }, [prefix, sections])
 
+  function selectSection(id: string) {
+    setActiveSection(id)
+    window.history.replaceState(
+      { ...window.history.state, __hashScrollIntoViewOptions: false },
+      '',
+      `#${getVaultReportSectionId(prefix, id)}`
+    )
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    scheduleSectionScroll(id, behavior)
+  }
+
   return (
     <nav
       ref={navigationRef}
       aria-label={ariaLabel}
       className="sticky z-[18] border-r border-[#d8d8d8] bg-white"
-      style={{ top: 'calc(var(--vault-header-height, 60px) + 3.5rem)' }}
+      style={{ top: stickyTop }}
       data-testid="vault-report-navigation"
     >
-      <div className="overflow-x-auto">
+      {mobileDropdown && (
+        <select
+          className="filter-select w-full md:hidden"
+          aria-label={ariaLabel}
+          value={activeSection}
+          onChange={(event) => selectSection(event.target.value)}
+        >
+          {sections.map(({ id, label }) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className={cn('overflow-x-auto', mobileDropdown && 'hidden md:block')}>
         <div className="flex min-w-max items-end border-b border-[#d8d8d8]">
           {sections.map((link) => (
             <a
@@ -142,14 +179,7 @@ export function VaultReportNavigation({ ariaLabel, prefix, sections }: VaultRepo
               onClick={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
-                setActiveSection(link.id)
-                window.history.replaceState(
-                  { ...window.history.state, __hashScrollIntoViewOptions: false },
-                  '',
-                  `#${getVaultReportSectionId(prefix, link.id)}`
-                )
-                const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
-                scheduleSectionScroll(link.id, behavior)
+                selectSection(link.id)
               }}
               aria-current={activeSection === link.id ? 'location' : undefined}
               className={cn(
